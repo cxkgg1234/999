@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>花朵分类识别</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>花朵分类识别系统</h1>
+        
+        <div class="upload-area" id="uploadArea">
+            <div class="upload-icon">🖼️</div>
+            <div class="upload-text">点击或拖拽图片到此处上传</div>
+            <input type="file" id="fileInput" accept="image/*">
+            <button class="upload-btn" onclick="uploadImage()">选择图片</button>
+        </div>
+        
+        <div class="result-area">
+            <img id="previewImage">
+            <div id="resultText"></div>
+        </div>
+        
+        <div class="hint">支持 JPG、PNG 格式的花朵图片</div>
+    </div>
+
+    <script>
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+
+        uploadArea.addEventListener('click', () => {
+            fileInput.click();
+        });
+
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('dragover');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('dragover');
+        });
+
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('dragover');
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                fileInput.files = files;
+                uploadImage();
+            }
+        });
+
+        fileInput.addEventListener('change', uploadImage);
+
+        function uploadImage() {
+            const file = fileInput.files[0];
+            if (!file) {
+                return;
+            }
+
+            const previewImage = document.getElementById('previewImage');
+            const resultText = document.getElementById('resultText');
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                previewImage.src = e.target.result;
+                previewImage.style.display = 'block';
+            }
+            reader.readAsDataURL(file);
+
+            resultText.innerHTML = '<span class="loading"></span> 正在识别中...';
+            resultText.className = '';
+            resultText.style.display = 'block';
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            fetch('/predict', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.error) {
+                    resultText.innerText = `❌ 错误：${data.error}`;
+                    resultText.className = 'error';
+                } else {
+                    resultText.innerHTML = `
+                        <div style="font-weight: bold; font-size: 20px; margin-bottom: 5px;">🌸 ${data.class}</div>
+                        <div style="font-size: 14px;">置信度：${(data.confidence * 100).toFixed(2)}%</div>
+                    `;
+                    resultText.className = 'success';
+                }
+            })
+            .catch(error => {
+                resultText.innerText = `❌ 请求失败：${error}`;
+                resultText.className = 'error';
+            });
+        }
+    </script>
+</body>
+</html>
