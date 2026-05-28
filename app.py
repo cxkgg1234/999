@@ -7,7 +7,7 @@ import torchvision.models as models
 from PIL import Image
 import io
 
-print("Starting Flask app with ResNet50 model...")
+print("Starting Flask app with ResNet152 model...")
 
 app = Flask(__name__)
 CORS(app)
@@ -19,10 +19,14 @@ class_names_cn = ["雏菊", "蒲公英", "玫瑰", "向日葵", "郁金香"]
 
 print("Loading model...")
 try:
-    model = models.resnet50()
+    model = models.resnet152()
     num_ftrs = model.fc.in_features
     model.fc = nn.Sequential(
-        nn.Linear(num_ftrs, 1024),
+        nn.Linear(num_ftrs, 2048),
+        nn.BatchNorm1d(2048),
+        nn.ReLU(),
+        nn.Dropout(0.4),
+        nn.Linear(2048, 1024),
         nn.BatchNorm1d(1024),
         nn.ReLU(),
         nn.Dropout(0.3),
@@ -64,11 +68,9 @@ def predict():
     with torch.no_grad():
         outputs = model(img_tensor)
         _, preds = torch.max(outputs, 1)
-        prob = torch.nn.functional.softmax(outputs, dim=1)[0]
 
     result = {
-        "class": class_names_cn[preds[0]],
-        "confidence": float(prob[preds[0]])
+        "class": class_names_cn[preds[0]]
     }
     return jsonify(result)
 

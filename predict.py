@@ -5,7 +5,7 @@ from torchvision import models
 from PIL import Image, ImageDraw, ImageFont
 import os
 
-print("Starting prediction with ResNet50 + TTA...")
+print("Starting prediction with ResNet152 + TTA...")
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
@@ -36,18 +36,26 @@ tta_transforms = [
 ]
 
 print("Loading model...")
-model = models.resnet50()
+model = models.resnet152()
 num_ftrs = model.fc.in_features
 model.fc = nn.Sequential(
-    nn.Linear(num_ftrs, 1024),
+    nn.Linear(num_ftrs, 2048),
+    nn.BatchNorm1d(2048),
+    nn.ReLU(),
+    nn.Dropout(0.5),
+    nn.Linear(2048, 1024),
     nn.BatchNorm1d(1024),
     nn.ReLU(),
-    nn.Dropout(0.3),
+    nn.Dropout(0.4),
     nn.Linear(1024, 512),
     nn.BatchNorm1d(512),
     nn.ReLU(),
+    nn.Dropout(0.3),
+    nn.Linear(512, 256),
+    nn.BatchNorm1d(256),
+    nn.ReLU(),
     nn.Dropout(0.2),
-    nn.Linear(512, 5)
+    nn.Linear(256, 5)
 )
 model.load_state_dict(torch.load("./models/best_model.pth", map_location=device))
 model = model.to(device)
@@ -117,7 +125,7 @@ for class_name in class_names:
 
 img_width = 320
 img_height = 320
-label_height = 60
+label_height = 50
 gap = 30
 cols = 2
 rows = (len(all_best_results) + cols - 1) // cols
@@ -130,7 +138,7 @@ draw = ImageDraw.Draw(canvas)
 
 try:
     font_title = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 28)
-    font_label = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 20)
+    font_label = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 22)
 except:
     font_title = ImageFont.load_default()
     font_label = ImageFont.load_default()
@@ -161,11 +169,11 @@ for idx, result in enumerate(all_best_results):
     label_bg_height = label_height + border_width
     draw.rectangle([x - border_width, label_y, x + img_width + border_width, label_y + label_bg_height], fill=border_color)
     
-    text = f"{result['predicted_cn']}  {result['confidence']:.1%}"
+    text = f"{result['predicted_cn']}"
     text_bbox = draw.textbbox((0, 0), text, font=font_label)
     text_width = text_bbox[2] - text_bbox[0]
     text_x = x + (img_width - text_width) // 2
-    draw.text((text_x, label_y + 15), text, fill='white', font=font_label)
+    draw.text((text_x, label_y + 12), text, fill='white', font=font_label)
 
 canvas.save("./best_predictions.png")
 print("\n最佳预测结果已保存到 best_predictions.png")
@@ -178,4 +186,4 @@ for i, class_name in enumerate(class_names):
     print(f"\n{class_names_cn[i]}:")
     for r in best_2:
         status = "PASS" if r['correct'] else "FAIL"
-        print(f"  [{status}] {r['predicted_cn']} ({r['confidence']:.2%})")
+        print(f"  [{status}] {r['predicted_cn']}")
