@@ -1,63 +1,91 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader
 from torchvision import datasets, transforms, models
 import matplotlib.pyplot as plt
 import os
 import copy
+from PIL import Image
 
 # -------------------------- 配置参数 --------------------------
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-num_classes = 5  # 玫瑰、郁金香、雏菊、蒲公英、向日葵
-batch_size = 4
-epochs = 80
+num_classes = 5
+batch_size = 16
+epochs = 200
 lr = 0.0005
 data_dir = "./data"
 
+print(f"Using device: {device}")
+
 # -------------------------- 数据预处理 --------------------------
-# 更强的数据增强
 train_transform = transforms.Compose([
     transforms.Resize((256, 256)),
     transforms.RandomCrop((224, 224)),
     transforms.RandomHorizontalFlip(p=0.5),
     transforms.RandomVerticalFlip(p=0.3),
     transforms.RandomRotation(45),
-    transforms.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, hue=0.2),
-    transforms.RandomGrayscale(p=0.1),
-    transforms.RandomAffine(degrees=20, translate=(0.1, 0.1), scale=(0.9, 1.1)),
+    transforms.ColorJitter(brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1),
+    transforms.RandomAffine(degrees=30, translate=(0.2, 0.2), scale=(0.75, 1.25)),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 ])
 
 val_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
+    transforms.Resize((256, 256)),
+    transforms.CenterCrop((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 ])
 
-# 加载原始数据集（不应用变换）
-full_train_dataset = datasets.ImageFolder(os.path.join(data_dir, "train"))
-full_val_dataset = datasets.ImageFolder(os.path.join(data_dir, "val"))
+tta_transforms = [
+    val_transform,
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.RandomCrop((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ]),
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.RandomCrop((224, 224)),
+        transforms.RandomHorizontalFlip(p=1.0),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ]),
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.RandomCrop((224, 224)),
+        transforms.RandomVerticalFlip(p=1.0),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ]),
+    transforms.Compose([
+        transforms.Resize((256, 256)),
+        transforms.RandomCrop((224, 224)),
+        transforms.RandomRotation(15),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ]),
+]
 
-# 合并数据集
-combined_dataset = torch.utils.data.ConcatDataset([full_train_dataset, full_val_dataset])
+full_dataset = datasets.ImageFolder(os.path.join(data_dir, "train"))
+val_dataset = datasets.ImageFolder(os.path.join(data_dir, "val"))
+combined_dataset = torch.utils.data.ConcatDataset([full_dataset, val_dataset])
 
-# 重新划分为训练集和验证集 (80%训练，20%验证)
 train_size = int(0.8 * len(combined_dataset))
 val_size = len(combined_dataset) - train_size
-train_indices, val_indices = random_split(range(len(combined_dataset)), [train_size, val_size])
+train_indices, val_indices = torch.utils.data.random_split(range(len(combined_dataset)), [train_size, val_size])
 
-# 创建带变换的数据集
 class TransformedDataset(torch.utils.data.Dataset):
     def __init__(self, dataset, indices, transform):
         self.dataset = dataset
         self.indices = indices
         self.transform = transform
-        
+
     def __len__(self):
         return len(self.indices)
-    
+
     def __getitem__(self, idx):
         original_idx = self.indices[idx]
         img, label = self.dataset[original_idx]
@@ -65,62 +93,79 @@ class TransformedDataset(torch.utils.data.Dataset):
             img = self.transform(img)
         return img, label
 
+    def get_original_image(self, idx):
+        original_idx = self.indices[idx]
+        img, label = self.dataset[original_idx]
+        return img, label
+
 train_dataset = TransformedDataset(combined_dataset, train_indices, train_transform)
-val_dataset = TransformedDataset(combined_dataset, val_indices, val_transform)
+val_dataset_tta = TransformedDataset(combined_dataset, val_indices, val_transform)
 
 train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0)
-val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=0)
+val_loader = DataLoader(val_dataset_tta, batch_size=batch_size, shuffle=False, num_workers=0)
 
-# 类别映射
 class_names = ["daisy", "dandelion", "rose", "sunflower", "tulip"]
 print(f"训练集数量：{len(train_dataset)}")
-print(f"验证集数量：{len(val_dataset)}")
+print(f"验证集数量：{len(val_dataset_tta)}")
 
-# -------------------------- 加载模型（迁移学习） --------------------------
-model = models.resnet34(weights=models.ResNet34_Weights.DEFAULT)
+# -------------------------- 加载模型（ResNet101） --------------------------
+model = models.resnet101(weights=models.ResNet101_Weights.DEFAULT)
 
-# 冻结大部分层，只解冻最后几层
 for param in model.parameters():
     param.requires_grad = False
 
-# 解冻layer3和layer4进行微调
+for param in model.layer2.parameters():
+    param.requires_grad = True
 for param in model.layer3.parameters():
     param.requires_grad = True
 for param in model.layer4.parameters():
     param.requires_grad = True
 
-# 替换全连接层
 num_ftrs = model.fc.in_features
 model.fc = nn.Sequential(
-    nn.Linear(num_ftrs, 512),
-    nn.BatchNorm1d(512),
-    nn.ReLU(),
-    nn.Dropout(0.5),
-    nn.Linear(512, 256),
-    nn.BatchNorm1d(256),
+    nn.Linear(num_ftrs, 2048),
+    nn.BatchNorm1d(2048),
     nn.ReLU(),
     nn.Dropout(0.4),
-    nn.Linear(256, 128),
-    nn.BatchNorm1d(128),
+    nn.Linear(2048, 1024),
+    nn.BatchNorm1d(1024),
     nn.ReLU(),
     nn.Dropout(0.3),
-    nn.Linear(128, num_classes)
+    nn.Linear(1024, 512),
+    nn.BatchNorm1d(512),
+    nn.ReLU(),
+    nn.Dropout(0.2),
+    nn.Linear(512, num_classes)
 )
 model = model.to(device)
 
-# 损失函数与优化器（带权重）
-class_counts = [10, 10, 10, 10, 10]
-class_weights = torch.tensor([len(train_dataset)/(num_classes*c) for c in class_counts]).to(device)
-criterion = nn.CrossEntropyLoss(weight=class_weights, label_smoothing=0.1)
+# 损失函数与优化器
+criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
 
-# 分层学习率
 optimizer = optim.AdamW([
+    {'params': model.layer2.parameters(), 'lr': lr * 0.02},
     {'params': model.layer3.parameters(), 'lr': lr * 0.05},
     {'params': model.layer4.parameters(), 'lr': lr * 0.1},
     {'params': model.fc.parameters(), 'lr': lr}
-], weight_decay=0.01)
+], weight_decay=0.001)
 
-scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=15, T_mult=2)
+scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=10, T_mult=2)
+
+# -------------------------- TTA推理函数 --------------------------
+def predict_with_tta(model, img_pil, device):
+    model.eval()
+    probs_list = []
+
+    with torch.no_grad():
+        for tta_transform in tta_transforms:
+            img_tensor = tta_transform(img_pil).unsqueeze(0).to(device)
+            outputs = model(img_tensor)
+            probs = torch.nn.functional.softmax(outputs, dim=1)[0]
+            probs_list.append(probs)
+
+    avg_probs = torch.stack(probs_list).mean(dim=0)
+    _, preds = torch.max(avg_probs, 0)
+    return preds.item(), avg_probs
 
 # -------------------------- 训练与验证 --------------------------
 train_loss_list = []
@@ -130,14 +175,13 @@ val_acc_list = []
 
 best_acc = 0.0
 best_model_wts = copy.deepcopy(model.state_dict())
-patience = 20
+patience = 50
 patience_counter = 0
 
 for epoch in range(epochs):
     print(f"Epoch {epoch+1}/{epochs}")
     print("-" * 10)
 
-    # 训练阶段
     model.train()
     running_train_loss = 0.0
     running_train_correct = 0
@@ -160,27 +204,19 @@ for epoch in range(epochs):
     train_loss_list.append(train_loss)
     train_acc_list.append(train_acc)
 
-    # 验证阶段
     model.eval()
-    running_val_loss = 0.0
     running_val_correct = 0
-    with torch.no_grad():
-        for inputs, labels in val_loader:
-            inputs, labels = inputs.to(device), labels.to(device)
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
-            _, preds = torch.max(outputs, 1)
+    for idx in range(len(val_dataset_tta)):
+        img_pil, label = val_dataset_tta.get_original_image(idx)
+        pred, probs = predict_with_tta(model, img_pil, device)
+        if pred == label:
+            running_val_correct += 1
 
-            running_val_loss += loss.item() * inputs.size(0)
-            running_val_correct += torch.sum(preds == labels.data)
-
-    val_loss = running_val_loss / len(val_dataset)
-    val_acc = running_val_correct.double() / len(val_dataset)
-    val_loss_list.append(val_loss)
+    val_acc = running_val_correct / len(val_dataset_tta)
     val_acc_list.append(val_acc)
 
     print(f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f}")
-    print(f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f}")
+    print(f"Val Acc (TTA): {val_acc:.4f}")
 
     if val_acc > best_acc:
         best_acc = val_acc
@@ -196,23 +232,74 @@ for epoch in range(epochs):
 
     scheduler.step()
 
-# 加载最佳模型
 model.load_state_dict(best_model_wts)
 
-# -------------------------- 训练过程可视化 --------------------------
-plt.figure(figsize=(12, 4))
-plt.subplot(1, 2, 1)
-plt.plot(train_loss_list, label="Train Loss")
-plt.plot(val_loss_list, label="Val Loss")
-plt.title("Loss Curve")
-plt.legend()
+# -------------------------- 最终评估（使用TTA） --------------------------
+print("\n" + "="*50)
+print("最终模型评估（使用TTA）:")
+print("="*50)
 
-plt.subplot(1, 2, 2)
-plt.plot(train_acc_list, label="Train Acc")
-plt.plot(val_acc_list, label="Val Acc")
-plt.title("Accuracy Curve")
-plt.legend()
-plt.savefig("./train_process.png")
+model.eval()
+results_by_class = {c: [] for c in class_names}
+
+for idx in range(len(val_dataset_tta)):
+    img_pil, label = val_dataset_tta.get_original_image(idx)
+    pred, probs = predict_with_tta(model, img_pil, device)
+    confidence = probs[pred].item()
+    is_correct = pred == label
+    results_by_class[class_names[label]].append({
+        'image': img_pil,
+        'true_label': class_names[label],
+        'predicted': class_names[pred],
+        'confidence': confidence,
+        'correct': is_correct
+    })
+
+total_correct = 0
+total_count = 0
+for class_name in class_names:
+    class_results = results_by_class[class_name]
+    class_correct = sum(1 for r in class_results if r['correct'])
+    class_total = len(class_results)
+    class_acc = class_correct / class_total * 100 if class_total > 0 else 0
+    print(f"{class_name}: {class_correct}/{class_total} ({class_acc:.1f}%)")
+    total_correct += class_correct
+    total_count += class_total
+
+overall_acc = total_correct / total_count * 100
+print(f"\n总体准确率: {overall_acc:.1f}%")
+
+print("\n每个类别最佳2张预测结果:")
+for class_name in class_names:
+    class_results = results_by_class[class_name]
+    sorted_results = sorted(class_results, key=lambda x: x['confidence'], reverse=True)
+    best_2 = sorted_results[:2]
+    print(f"\n{class_name}:")
+    for r in best_2:
+        status = "✓" if r['correct'] else "✗"
+        print(f"  {status} 预测: {r['predicted']} ({r['confidence']:.2f})")
+
+fig, axes = plt.subplots(5, 2, figsize=(10, 25))
+fig.suptitle(f'Flower Classification - Best Predictions (Accuracy: {overall_acc:.1f}%)', fontsize=16, fontweight='bold')
+
+for row, class_name in enumerate(class_names):
+    class_results = results_by_class[class_name]
+    sorted_results = sorted(class_results, key=lambda x: x['confidence'], reverse=True)
+    best_2 = sorted_results[:2]
+
+    for col, result in enumerate(best_2):
+        ax = axes[row, col]
+        ax.imshow(result['image'])
+        color = 'green' if result['correct'] else 'red'
+        title = f"{result['predicted']}\n{result['confidence']:.2f}"
+        if not result['correct']:
+            title += f"\n(True:{result['true_label']})"
+        ax.set_title(title, fontsize=10, color=color)
+        ax.axis('off')
+
+plt.tight_layout(rect=[0, 0, 1, 0.96])
+plt.savefig("./best_predictions.png", dpi=150, bbox_inches='tight', facecolor='white')
+print("\n最佳预测结果已保存到 best_predictions.png")
 plt.show()
 
 print(f"\n训练完成！最佳验证准确率：{best_acc:.4f}")
